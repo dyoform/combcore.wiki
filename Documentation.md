@@ -27,43 +27,59 @@ There exists a few other features of Haircomb which make it useful, namely Stack
 
 # Technical
 ----------------------
-Combbase
-* Functional
-* Rate
-* Wasted COMB
+## Commits & Combbase
+Every previously unseen [P2WSH](https://en.bitcoin.it/wiki/BIP_0142) vout is a commit. In a BTC block this corresponds to a vout with a 34 byte ScriptPubKey with the hex prefix `0020`. `00` being OP_ZERO and `20` being a 32 byte push operation. The remaining 32 bytes of data is the commit. See `btc_parse_block` in [btc.go](https://github.com/dyoform/combcore/blob/master/btc.go). Haircomb will store every commit in its commit set, this is the only information Haircomb knows about the wider network. Currently the complete set is ~500mb to 1gb and is stored in the commit database.
 
-Keys
-* Functional
-* Quantum resistance
+Committing data has a specific meaning, first you compute the 32 byte commit value or simply 'commit' by: `commit = sha256({sha256(whitepaper), data})` where `{A,B}` means concatenate. See `commit` in [commitment.go](https://github.com/dyoform/libcomb/blob/master/commitment.go). Then that commit value is put onto the BTC chain via a P2WSH vout, which will end up in the commit set once the block is mined. The only thing that can remove commits are reorgs, so it's recommended to wait a few blocks after confirmation before sharing private keys.
 
-Transaction
+Haircomb will give the Combbase reward to the first commit in each block, the amount of COMB is determined by `Coinbase` in [coinbase.go](https://github.com/dyoform/libcomb/blob/master/coinbase.go). Which also determines that 12423823.18141419 COMB is the theoretical maximum supply.
+
+All COMB awarded before Block 481824 is burned, as block 481824 activates segwit. All COMB awarded before block 601002 is useless, since claiming is impossible as the whitepaper contains the Block 601002 blockhash. Because of this Haircomb will only consider blocks after Block 481823.
+
+To actually claim the COMB in a Combbase commit you must provide an address such that `commit(address) == commit`, then the COMB in `commit` will be transferred to `address`. This means to claim to an address you must commit it + the commit must be first in its block.
+
+Transactions are usually ordered by fee, specifically sats/vbyte. This is because Bitcoin Core orders transactions this way in its `getblocktemplate` RPC command. The specific source is `BlockAssembler::addPackageTxs` in [miner.cpp](https://github.com/bitcoin/bitcoin/blob/master/src/node/miner.cpp).
+
+## Keys
+A private key is a set of 21 random 32 byte numbers, the public key is each private key number hashed 59213 times in a chain, then the tips of the chains are concatenated and hashed. Hash chains have the property that anyone can continue hashing a chain given a value in the chain, however only the private key holder can compute values earlier in the chain.
+
+`public = sha256({tip_1, tip_2, ..., tip_21})`, `tip_i = sha256(private_i)^59213`, where `sha256(data)^x` is data hashed in a chain x times, so `sha256(data)^3 == sha256(sha256(sha256(data)))`.
+
+This construct is stored as `/wallet/data/{private_1, private_2, ... private_21}`, the public key is recomputed when the key is loaded.
+
+![Key Diagram](https://github.com/dyoform/combcore/blob/master/docs/key.png)
+
+## Transaction
+![Transaction Diagram](https://github.com/dyoform/combcore/blob/master/docs/transaction.png)
+
 * Functional
 * Double spends
 
-Signature Algorithm
+## Signature Algorithm
 * Functional
 * Analysis
 
-Stacks
+## Stacks
+![Stack Diagram](https://github.com/dyoform/combcore/blob/master/docs/stack.png)
 * Functional
 * Uses
 
-Deciders
+## Deciders
 * Functional
 * Confusion + Storage
 
-Merkle Segments
+## Merkle Segments
 * Functional
 * Uses
 
-Mining
+## Mining
 * Methods + Analysis
 
-Future
+## Future
 * P2P
 * BTC/COMB trades
 * Auctions
 
-Problems/Solutions
+## Problems/Solutions
 * Scaling
 * Sharing coin history
