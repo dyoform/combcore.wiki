@@ -26,11 +26,30 @@ There exists a few other features of Haircomb which make it useful, namely Stack
 **Contracts** are a sort of meta Construct, they are templates for how to make Merkle Segments with certain properties. Natasha's original implementation has two built-in contracts: Trade contracts and Amount-Decided-Later contracts.
 
 # Technical
-----------------------
-## Commits & Combbase
-Every previously unseen [P2WSH](https://en.bitcoin.it/wiki/BIP_0142) vout is a commit. In a BTC block this corresponds to a vout with a 34 byte ScriptPubKey with the hex prefix `0020`. `00` being OP_ZERO and `20` being a 32 byte push operation. The remaining 32 bytes of data is the commit. See `btc_parse_block` in [btc.go](https://github.com/dyoform/combcore/blob/master/btc.go). Haircomb will store every commit in its commit set, this is the only information Haircomb knows about the wider network. Currently the complete set is ~500mb to 1gb and is stored in the commit database.
 
-Committing data has a specific meaning, first you compute the 32 byte commit value or simply 'commit' by: `commit = sha256({sha256(whitepaper), data})` where `{A,B}` means concatenate. See `commit` in [commitment.go](https://github.com/dyoform/libcomb/blob/master/commitment.go). Then that commit value is put onto the BTC chain via a P2WSH vout, which will end up in the commit set once the block is mined. The only thing that can remove commits are reorgs, so it's recommended to wait a few blocks after confirmation before sharing private keys.
+This is an attempt at a complete elaboration on Haircomb, the code linked is mostly from [libcomb](https://github.com/dyoform/libcomb/), a refactor of Natasha's original code ([combfullui](https://github.com/natasha-otomoski/combfullui)) into a library. Implementation details will be skipped since they are overdue for a change (just try read combfullui for yourself). I have also included my own ideas about a simpler way to view the Haircomb system (Constructs etc), these are accurate to how the system functions but don't read the code expecting to find such nice abstractions (until I rewrite libcomb).
+
+Data is concatenated often in Haircomb so for these docs `{A,B}` means concatenate `A` and `B`. For example `{0xFF, 0xABCD, 0x01} == {0xFF, 0xAB, 0xCD, 0x01}`.
+
+Chain hashing is what secures Haircomb and is denoted as `sha256(data)^x` which is data hashed in a chain x times. For example  `sha256(data)^3 == sha256(sha256(sha256(data)))`.
+
+Every instance of a Construct can be uniquely identified by a 32 byte ID, though only some will work as an address for that Construct (for example sending COMB to a Decider makes no sense). Constructs that redirect COMB can be thought of as "inactive" or "active", some are always active (Stacks) and some need certain commits in order to activate (Transactions, Merkle Trees). Constructs can also be "triggered" by commits that it specifies, which will cause the Construct to reevaluate its status. These triggers include all the required commits but could be unrelated, for example a Key could place triggers to watch for unknown spends or a Decider could place triggers to watch for decisions. 
+
+## Commits & Combbase
+Every previously unseen [P2WSH](https://en.bitcoin.it/wiki/BIP_0142) vout is a commit. In a BTC block this corresponds to a vout with a 34 byte ScriptPubKey with the hex prefix `0020`. `00` being OP_ZERO and `20` being a 32 byte push operation. The remaining 32 bytes of data is the commit. See `btc_parse_block` in [btc.go](https://github.com/dyoform/combcore/blob/master/btc.go). Haircomb will store every commit in its commit set, this is the only information Haircomb knows about the wider network. Currently the complete set is ~500mb to 1gb and is stored in the commit database. The only thing that can remove commits are reorgs, any code written around Haircomb should keep this in mind.
+
+Commits have the following data, sometimes the order/height is implicit (for example when in a block).
+```go
+type Commit struct {
+    commit [32]byte
+    tag struct {
+        height uint64
+        order  uint32
+    }
+}
+```
+
+Committing data has a specific meaning, first you compute the 32 byte commit value or simply 'commit' by: `commit = sha256({sha256(whitepaper), data})`. See `commit` in [commitment.go](https://github.com/dyoform/libcomb/blob/master/commitment.go). Then that commit value is put onto the BTC chain via a P2WSH vout, which will end up in the commit set once the block is mined.
 
 Haircomb will give the Combbase reward to the first commit in each block, the amount of COMB is determined by `Coinbase` in [coinbase.go](https://github.com/dyoform/libcomb/blob/master/coinbase.go). Which also determines that 12423823.18141419 COMB is the theoretical maximum supply.
 
@@ -40,24 +59,67 @@ To actually claim the COMB in a Combbase commit you must provide an address such
 
 Transactions are usually ordered by fee, specifically sats/vbyte. This is because Bitcoin Core orders transactions this way in its `getblocktemplate` RPC command. The specific source is `BlockAssembler::addPackageTxs` in [miner.cpp](https://github.com/bitcoin/bitcoin/blob/master/src/node/miner.cpp).
 
+Currently Haircomb will just check if a Combase exists on an address as it comes across them. However viewing a Combbase as a Construct makes alot of sense. The only data it needs is the address (ID could be `sha256(address)`)
+```go
+type Combase struct {
+    address [32]byte
+}
+```
+Which is activated by the commit `commit(address)` and would redirect the funds from `commit` into `address`. This would however introduce new behaviour when the commit is not a Combbase, it would mean `commit(address)` and `address` are both functional addresses for `address` (like a stealth address).
+
 ## Keys
-A private key is a set of 21 random 32 byte numbers, the public key is each private key number hashed 59213 times in a chain, then the tips of the chains are concatenated and hashed. Hash chains have the property that anyone can continue hashing a chain given a value in the chain, however only the private key holder can compute values earlier in the chain.
+A Key consists of a Public and Private key. The Public key is also the ID and address, being where the Keys COMB is stored. The Private key is only used to sign a Transaction and compute the Public Key, after which it can be discarded if necessary (it never needs to be revealed).
 
-`public = sha256({tip_1, tip_2, ..., tip_21})`, `tip_i = sha256(private_i)^59213`, where `sha256(data)^x` is data hashed in a chain x times, so `sha256(data)^3 == sha256(sha256(sha256(data)))`.
+A Private key is a set of 21 random 32 byte numbers, the Public key is each number of the Private key hashed in a chain 59213 times, then the tips of the chains are concatenated and hashed. `public = sha256({tip_1, tip_2, ..., tip_21})`, `tip_i = sha256(private_i)^59213`. See `wallet_compute_public_key` and `wallet_generate_key` in [wallet.go](https://github.com/dyoform/libcomb/blob/master/wallet.go).
 
-This construct is stored as `/wallet/data/{private_1, private_2, ... private_21}`, the public key is recomputed when the key is loaded.
+
+
+Hash chains have the property that anyone can continue hashing a chain given a value in the chain, however only the private key holder can compute values earlier in the chain. Sometimes the Hash chains are called legs, so a Key has 21 legs.
 
 ![Key Diagram](https://github.com/dyoform/combcore/blob/master/docs/key.png)
 
+Keys are stored as `/wallet/data/{private_1, private_2, ... private_21}` like shown in the diagram, the public key is recomputed when the Key is loaded.
+
+Unsurprisingly the data for a Key is just the Private Key and optionally the Public Key (it's expensive to keep calculating).
+```go
+type Key struct {
+    Public  [32]byte
+    Private [21][32]byte
+}
+```
+
+
+## Signing
+Signing works by "cutting" each of the 21 legs of a Key at specific locations (one location for each leg), the set of locations is unique to the 32 byte value being signed. The 0th location in a leg is the Private key for that leg, the 59213th location is the tip. The sum of the locations is 59213 which is the length of one leg. The signature is then the value in the hash chain at each location.
+
+What this means is that given one Signature, **no other valid Signature can be computed**. Since only later locations in the chain can be computed from the signature, the sum of the locations of any attempted forgery would be larger than 59213 (invalid signature), to counteract this effect the forger would have to compute values earlier in the hash chain. Requiring either: knowledge of the private key or performing a preimage attack on SHA256 (conjectured to not be possible even theoretically with Quantum Computers).
+
+However, given two (or more) Signatures from the same Key, it is trivial to compute new valid signatures. In fact the number of possible forged signatures is the product of differences between the two Signature location sets, `product(abs(location1_i -location2_i)) over i`. This is why it is a ONE TIME signature scheme, if you value the COMB in your Key then **never sign more than once**.
+
+Verifying a Signature is simply recovering the signers Public Key with the location set `tip_i = sha256(signature_i)^(59213-location_i)` then `public = sha256({tip_1, tip_2, ..., tip_21})`. Additionally the location set does not need to be stored, it can be recalculated on demand from the value that was signed.
+
+A good question to ask is "how does Haircomb actually compute the location set?". Its magic. The problem can be described in proper terms as finding the `nth weak k-composition of x`, with `k` being 21 and `x` being 59213. Natasha derives 21 and 59213 in the whitepaper with what she calls the "cryptographic beta function" such that the total number of compositions is larger than `2^256`. I have validated that her function is equivalent to `1/(x beta(x, k))` or `nCr(x+k-1, x)`, and the [literature](https://en.wikipedia.org/wiki/Composition_(combinatorics)#Number_of_compositions) tells me that the number of `weak k-compositions of x` is `nCr(x+k-1, x)`, so it all checks out. By looking at how the algorithm works we can see the only possibility of having a signature collision is by running out of compositions. Computing `nCr(59213+21-1, 59213)-2^256` shows there are more than `2^243` extra compositions, so I believe the signature algorithm is cryptographically sound (more investigation needs to be done however).
+
+See [cutwhere.go](https://github.com/dyoform/libcomb/blob/master/cutwhere.go) or a simpler example [here](https://gist.github.com/dyoform/333bdbd242b4c2e942330fdbad7ea7de).
+
 ## Transaction
+The above section details Signing in general, however in Haircomb the only thing a Key ever signs is a Transaction. A Transaction is uniquely identified by its ID which is `sha256({source, destination})`, this is the value that is signed. Because Haircomb uses a one-time signature each Key can only be spent once, so a Transaction is a permanent redirection of funds from the source to the destination. Obviously users often don't want to send all their COMB which is where Stacks come in (the next section).
 ![Transaction Diagram](https://github.com/dyoform/combcore/blob/master/docs/transaction.png)
+Verifying a Transaction is simple: compute the ID, cut the Key with the ID to get the location set, recover the Public Key with the Signature and location set, then ensure that the recovered Public Key is equal to the source of the Transaction.
 
-* Functional
-* Double spends
+Then when activating the Transaction each of the values after the Signature in the Hash chain (light blue) is checked against the commit set, if the Signature commits are all older than any other commits on the leg then its safe to activate, otherwise there is an older Transaction that already spends the Key. As a side effect, committing any part of a Signature marks the Key as spent, making the COMB inaccessible until the rest of the Signature is committed.
 
-## Signature Algorithm
-* Functional
-* Analysis
+It should also be noted that (to my annoyance) the locations are inverted in Haircomb, so you sign with `59213-location_i` and you recover with `location_i`, this makes no difference to anything but it will be incompatible if you implement it wrong.
+
+```go
+type Transaction struct {
+    Source      [32]byte
+    Destination [32]byte
+    Signature   [21][32]byte
+}
+```
+
+See `wallet_sign_transaction` in [wallet.go](https://github.com/dyoform/libcomb/blob/master/wallet.go) and `transaction_load` in [transaction.go](https://github.com/dyoform/libcomb/blob/master/transaction.go).
 
 ## Stacks
 ![Stack Diagram](https://github.com/dyoform/combcore/blob/master/docs/stack.png)
