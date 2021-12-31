@@ -107,7 +107,7 @@ The above section details Signing in general, however in Haircomb the only thing
 ![Transaction Diagram](https://github.com/dyoform/combcore/blob/master/docs/transaction.png)
 Verifying a Transaction is simple: compute the ID, cut the Key with the ID to get the location set, recover the Public Key with the Signature and location set, then ensure that the recovered Public Key is equal to the source of the Transaction.
 
-Then when activating the Transaction each of the values after the Signature in the Hash chain (light blue) is checked against the commit set, if the Signature commits are all older than any other commits on the leg then its safe to activate, otherwise there is an older Transaction that already spends the Key. As a side effect, committing any part of a Signature marks the Key as spent, making the COMB inaccessible until the rest of the Signature is committed.
+Then when activating a Transaction each of the Signatures must be committed. Also each of the values after the Signature in the Hash chain (light blue) is checked against the commit set, if the Signature commits are all older than any other commit on the leg then its safe to activate, otherwise there is an older Transaction that already spends the Key. As a side effect, committing any part of a Signature marks the Key as spent, making the COMB inaccessible until the rest of the Signature is committed.
 
 It should also be noted that (to my annoyance) the locations are inverted in Haircomb, so you sign with `59213-location_i` and you recover with `location_i`, this makes no difference to anything but it will be incompatible if you implement it wrong.
 
