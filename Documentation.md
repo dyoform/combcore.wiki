@@ -38,7 +38,7 @@ Every instance of a Construct can be uniquely identified by a 32 byte ID, though
 ## Commits & Combbase
 Every previously unseen [P2WSH](https://en.bitcoin.it/wiki/BIP_0142) vout is a commit. In a BTC block this corresponds to a vout with a 34 byte ScriptPubKey with the hex prefix `0020`. `00` being OP_ZERO and `20` being a 32 byte push operation. The remaining 32 bytes of data is the commit. See `btc_parse_block` in [btc.go](https://github.com/dyoform/combcore/blob/master/btc.go). Haircomb will store every commit in its commit set, this is the only information Haircomb knows about the wider network. Currently the complete set is ~500mb to 1gb and is stored in the commit database. The only thing that can remove commits are reorgs, any code written around Haircomb should keep this in mind.
 
-Commits have the following data, sometimes the order/height is implicit (for example when in a block).
+Commits have the following schema, sometimes the order/height is implicit (for example when in a block).
 ```go
 type Commit struct {
     commit [32]byte
@@ -59,7 +59,7 @@ To actually claim the COMB in a Combbase commit you must provide an address such
 
 Transactions are usually ordered by fee, specifically sats/vbyte. This is because Bitcoin Core orders transactions this way in its `getblocktemplate` RPC command. The specific source is `BlockAssembler::addPackageTxs` in [miner.cpp](https://github.com/bitcoin/bitcoin/blob/master/src/node/miner.cpp).
 
-Currently Haircomb will just check if a Combase exists on an address as it comes across them. However viewing a Combbase as a Construct makes alot of sense. The only data it needs is the address (ID could be `sha256(address)`)
+Currently Haircomb will just check if a Combase exists on an address as it comes across them. However viewing a Combbase as a Construct makes alot of sense. The only data it needs is the address (ID would be `commit(address)`)
 ```go
 type Combase struct {
     address [32]byte
@@ -72,15 +72,13 @@ A Key consists of a Public and Private key. The Public key is also the ID and ad
 
 A Private key is a set of 21 random 32 byte numbers, the Public key is each number of the Private key hashed in a chain 59213 times, then the tips of the chains are concatenated and hashed. `public = sha256({tip_1, tip_2, ..., tip_21})`, `tip_i = sha256(private_i)^59213`. See `wallet_compute_public_key` and `wallet_generate_key` in [wallet.go](https://github.com/dyoform/libcomb/blob/master/wallet.go).
 
-
-
 Hash chains have the property that anyone can continue hashing a chain given a value in the chain, however only the private key holder can compute values earlier in the chain. Sometimes the Hash chains are called legs, so a Key has 21 legs.
 
 ![Key Diagram](https://github.com/dyoform/combcore/blob/master/docs/key.png)
 
 Keys are stored as `/wallet/data/{private_1, private_2, ... private_21}` like shown in the diagram, the public key is recomputed when the Key is loaded.
 
-Unsurprisingly the data for a Key is just the Private Key and optionally the Public Key (it's expensive to keep calculating).
+Unsurprisingly the schema for a Key is just the Private Key and optionally the Public Key (it's expensive to keep calculating).
 ```go
 type Key struct {
     Public  [32]byte
@@ -122,9 +120,39 @@ type Transaction struct {
 See `wallet_sign_transaction` in [wallet.go](https://github.com/dyoform/libcomb/blob/master/wallet.go) and `transaction_load` in [transaction.go](https://github.com/dyoform/libcomb/blob/master/transaction.go).
 
 ## Stacks
+Stacks split the COMB sent to them between two addresses: `destination`, `change`. The first `sum` NATs the Stack receives are sent to `destination` and any remaining/future COMB is sent to `change`. The address for a Stack is `sha256({destination, sum, change})` and the schema is:
+
+```go
+type Stack struct {
+    Destination [32]byte
+    Sum         uint64
+    Change      [32]byte
+}
+```
+
+Stacks are the only Construct which allow the user to specify *how much* COMB gets sent to an address and also the only construct with more than 1 output. This makes them quite annoying edge cases to deal with, however they are vital for Haircomb to function like a regular currency.
+
+A simple example is if `A` has 3000 NATs and wants to pay 1000 NATs to `B`, first `A` would create a key `A'` to recieve change, then `A` would create a Transaction to the Stack `{B,1000,A'}`, this will send 1000 NATs to `B` and `A'` would be sent 2000 NATs as change. Should `A` be sent more COMB in the future it will be redirected to the Stack via the Transaction and then to `A'` as change.
+
+If `sum` is set to `0` then the Stack will immediately redirect all funds to `change`. This allows the creation of Stealth Addresses by putting garbage data as the `destination` and then setting `change` to your main address: `{0x0,0,B}`, `{0x1,0,B}`, `{0xDEADBEEF,0,B}`, etc. All those Stacks will redirect their funds to `B`, so `A` could be given a Stealth address to send the 1000 NATs to and it would have no clue about the main address `B`.
+
+Stacks also allow multiple addresses to be paid with a single Transaction by setting the `change` address to another Stack. For example if `A` wanted to pay `X`, `Y` and `Z` each 1000, 2000, and 3000 NATs respectively then the following Multipay Stack can be created:
+
+```
+sX = {X, 1000, sY}
+sY = {Y, 2000, sZ}
+sZ = {Z, 3000, A'}
+```
+
+Then `A` simply creates a transaction to `sX` to pay out to the three recipients (and to `A'`, `A`'s change address). For clarity I left out the distinction between a Stack and a Stack address, to be more specific `sX = {X, 1000, sha256(sY)}, ...` then `A` transacts to `sha256(sX)`.
+
 ![Stack Diagram](https://github.com/dyoform/combcore/blob/master/docs/stack.png)
-* Functional
-* Uses
+
+Stacks don't require any commits to function which allows Haircomb to easily outscale BTC in huge multipay scenarios. However they *are* still stored off-chain, anyone spending the funds from Multipay Stack must store every previous Stack at a minimum (as well as `A`'s history in the example above).
+
+A theoretical attack on Haircomb is to create a Stack such that it has a specific address, this would allow an attacker to double spend or steal COMB in any address. A weaker variant would be to create two Stacks that have the same address but different change addresses, which would allow a double spend. Both would require a working attack on sha256, so sleep safe.
+
+See the methods in [stack.go](https://github.com/dyoform/libcomb/blob/master/stack.go).
 
 ## Deciders
 * Functional
