@@ -15,7 +15,7 @@ There exists a few other features of Haircomb which make it useful, namely Stack
 
 **Transactions** are more akin to a permanent redirection of funds, if A makes a transaction to B, all current and future COMB sent to A is redirected to B (so A is now useless/spent). Only a Key can make a Transaction (from itself).
 
-**Stacks** are the simplest construct, they have a destination address, an amount in NATs to send to the destination, and a change address where leftover COMB is sent once the destination is funded. COMB sent to a stack it is immediately redirected to either the change or destination address. By setting the amount to 0 it can serve as a "stealth address", meaning all COMB sent to the stack is just redirected to the change address. Additionally many addresses can be funded simultaneously by constructing a huge stack of stacks then sending COMB to the top stack.
+**Stacks** are the simplest construct but serve a few uses. They have a destination address, an amount in NATs to send to the destination, and a change address where leftover COMB is sent once the destination is funded. COMB sent to a stack is held until it can fully fund the destination, after which it will trigger and the destination will be funded, any further/remaining COMB is sent to the change address. By setting the amount to 0 it can serve as a "stealth address", meaning all COMB sent to the stack is just redirected to the change address. Additionally many addresses can be funded simultaneously by constructing a huge stack of stacks then sending COMB to the top stack.
 
 **Merkle Segments** route COMB to one of up to 65536 different addresses, the specific address is decided by a Decider. Any COMB sent to a Merkle Segment stays there until a decision is made, after which it behaves similar to a Transaction.
 
@@ -33,7 +33,7 @@ Data is concatenated often in Haircomb so for these docs `{A,B}` means concatena
 
 Chain hashing is what secures Haircomb and is denoted as `sha256(data)^x` which is data hashed in a chain x times. For example  `sha256(data)^3 == sha256(sha256(sha256(data)))`.
 
-Every instance of a Construct can be uniquely identified by a 32 byte ID, though only some will work as an address for that Construct (for example sending COMB to a Decider makes no sense). Constructs that redirect COMB can be thought of as "inactive" or "active", some are always active (Stacks) and some need certain commits in order to activate (Transactions, Merkle Trees). Constructs can also be "triggered" by commits that it specifies, which will cause the Construct to reevaluate its status. These triggers include all the required commits but could be unrelated, for example a Key could place triggers to watch for unknown spends or a Decider could place triggers to watch for decisions. 
+Every instance of a Construct can be uniquely identified by a 32 byte ID, though only some will work as an address for that Construct (for example sending COMB to a Decider makes no sense). Constructs that redirect COMB can be thought of as "inactive" or "active", some need certain commits in order to activate (Transactions, Merkle Trees), some need a minimum amount of COMB (Stacks). Constructs can also be "triggered" by commits that it specifies, which will cause the Construct to reevaluate its status. These triggers include all the required commits but could be unrelated, for example a Key could place triggers to watch for unknown spends or a Decider could place triggers to watch for decisions. 
 
 ## Commits & Combbase
 Every previously unseen [P2WSH](https://en.bitcoin.it/wiki/BIP_0142) vout is a commit. In a BTC block this corresponds to a vout with a 34 byte ScriptPubKey with the hex prefix `0020`. `00` being OP_ZERO and `20` being a 32 byte push operation. The remaining 32 bytes of data is the commit. See `btc_parse_block` in [btc.go](https://github.com/dyoform/combcore/blob/master/btc.go). Haircomb will store every commit in its commit set, this is the only information Haircomb knows about the wider network. Currently the complete set is ~500mb to 1gb and is stored in the commit database. The only thing that can remove commits are reorgs, any code written around Haircomb should keep this in mind.
@@ -120,7 +120,7 @@ type Transaction struct {
 See `wallet_sign_transaction` in [wallet.go](https://github.com/dyoform/libcomb/blob/master/wallet.go) and `transaction_load` in [transaction.go](https://github.com/dyoform/libcomb/blob/master/transaction.go).
 
 ## Stacks
-Stacks split the COMB sent to them between two addresses: `destination`, `change`. The first `sum` NATs the Stack receives are sent to `destination` and any remaining/future COMB is sent to `change`. The address for a Stack is `sha256({destination, sum, change})` and the schema is:
+Stacks split the COMB sent to them between two addresses: `destination` and `change`. Once the Stack has received `sum` NATs it will trigger, sending `sum` NATs to `destination` and any remaining/future COMB to `change`. The address for a Stack is `sha256({destination, sum, change})` and the schema is:
 
 ```go
 type Stack struct {
@@ -144,7 +144,7 @@ sY = {Y, 2000, sZ}
 sZ = {Z, 3000, A'}
 ```
 
-Then `A` simply creates a transaction to `sX` to pay out to the three recipients (and to `A'`, `A`'s change address). For clarity I left out the distinction between a Stack and a Stack address, to be more specific `sX = {X, 1000, sha256(sY)}, ...` then `A` transacts to `sha256(sX)`.
+Then `A` simply creates a transaction to `sX` to pay out to the three recipients (and to `A'`, `A`'s change address). For clarity I left out the distinction between a Stack and a Stack address, to be more specific: `sX = {X, 1000, sha256(sY)}, ...` then `A` transacts to `sha256(sX)`.
 
 ![Stack Diagram](https://github.com/dyoform/combcore/blob/master/docs/stack.png)
 
@@ -155,10 +155,12 @@ A theoretical attack on Haircomb is to create a Stack such that it has a specifi
 See the methods in [stack.go](https://github.com/dyoform/libcomb/blob/master/stack.go).
 
 ## Deciders
+![Decider Diagram](https://github.com/dyoform/combcore/blob/master/docs/decider.png)
 * Functional
 * Confusion + Storage
 
 ## Merkle Segments
+![Merkle Diagram](https://github.com/dyoform/combcore/blob/master/docs/merkle.png)
 * Functional
 * Uses
 
