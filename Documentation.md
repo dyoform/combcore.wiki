@@ -100,7 +100,7 @@ A good question to ask is "how does Haircomb actually compute the location set?"
 
 See [cutwhere.go](https://github.com/dyoform/libcomb/blob/master/cutwhere.go) or a simpler example [here](https://gist.github.com/dyoform/333bdbd242b4c2e942330fdbad7ea7de).
 
-## Transaction
+## Transactions
 The above section details Signing in general, however in Haircomb the only thing a Key ever signs is a Transaction. A Transaction is uniquely identified by its ID which is `sha256({source, destination})`, this is the value that is signed. Because Haircomb uses a one-time signature each Key can only be spent once, so a Transaction is a permanent redirection of funds from the source to the destination. Obviously users often don't want to send all their COMB which is where Stacks come in (the next section).
 ![Transaction Diagram](https://github.com/dyoform/combcore/blob/master/docs/transaction.png)
 Verifying a Transaction is simple: compute the ID, cut the Key with the ID to get the location set, recover the Public Key with the Signature and location set, then ensure that the recovered Public Key is equal to the source of the Transaction.
@@ -155,9 +155,30 @@ A theoretical attack on Haircomb is to create a Stack such that it has a specifi
 See the methods in [stack.go](https://github.com/dyoform/libcomb/blob/master/stack.go).
 
 ## Deciders
+Deciders are exactly like Keys except smaller. They sign a 16 bit number with 2 chains of length 65535 (since `nCr(x+k-1, x) = 2^16 for x = 65535, k = 2`, see Signing). And yes 2 chains are required, since with only 1 chain we cannot reliably find double spends (or double decisions in this case). Unlike Keys however, Deciders have a bunch of different terminology, the Signature is called a Long Decider, and the Public key is called the Short Decider (kind of). Multiple Deciders can be chained together to Decide larger numbers. Which is why a Short Decider is defined not only by its Private key, but also by its position in the chain: `sha256({next, tip_0, tip_1})` where `next` is the next Decider in the chain. The last Decider or a Decider that's not in a chain sets `next` to `0`. The same Decider can decide in multiple chains, or even multiple times in the same chain.
+
+Deciders are used in Merkle Segments which are detailed in the next section. To create a Merkle Segment the Short Decider is needed, and then once the Decision has been made the Long Decider is created and can be used to spend the Merkle Segment. Creating a Long Decider is exactly like signing with a Key except simpler, the cut locations are `m` and `65535-m` where `m` is the Decided value. These locations in the hash chain are then the Long Decider.
+
 ![Decider Diagram](https://github.com/dyoform/combcore/blob/master/docs/decider.png)
-* Functional
-* Confusion + Storage
+
+Verifying a Decision is the same as verifying a Transaction, see Transactions.
+
+```go
+type Decider struct {
+    Private [2][32]byte
+}
+
+type ShortDecider struct {
+    Next [32]byte
+    Tips [2][32]byte
+}
+
+type LongDecider struct {
+    Signature [2][32]byte
+}
+```
+
+Arguably the Short Decider should simply be the `Tips [2][32]byte`, this would isolate the "chain of Deciders" concept to Merkle Segments which I think makes more sense. Additionally Short and Long Deciders are never stored anywhere, this is because Haircomb currently does not store undecided Merkle Segments, placing that burden on the user. So these points may be changed in my version, perhaps this Long/Short business should be removed and we can go back to just Signatures and Public keys (boring i know). 
 
 ## Merkle Segments
 ![Merkle Diagram](https://github.com/dyoform/combcore/blob/master/docs/merkle.png)
